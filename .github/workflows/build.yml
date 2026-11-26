@@ -8,6 +8,11 @@ on:
     types: [published]
   pull_request:
   workflow_dispatch:
+    inputs:
+      release_version:
+        description: "Make a release? Type a version from CHANGELOG.md (e.g. v0.1.0), or leave empty to just build"
+        required: false
+        default: ""
 
 permissions:
   contents: write
@@ -60,7 +65,7 @@ jobs:
       - name: Release notes from CHANGELOG
         if: github.event_name == 'push' && startsWith(github.ref, 'refs/tags/v')
         run: |
-          awk -v v="## ${GITHUB_REF_NAME}" '$0 ~ "^"v {f=1; next} /^## / && f {exit} f' CHANGELOG.md > out/notes.md
+          awk -v v="## ${GITHUB_REF_NAME}" 'index($0, v)==1 {f=1; next} /^## / && f {exit} f' CHANGELOG.md > out/notes.md
           cat out/notes.md
 
       - name: Publish release
@@ -68,6 +73,27 @@ jobs:
         uses: softprops/action-gh-release@v2
         with:
           name: ${{ github.ref_name }}
+          body_path: out/notes.md
+          files: |
+            out/tdeck-connect-lite-merged.bin
+            out/tdeck-connect-lite-app.bin
+
+      - name: Release notes (manual release)
+        if: github.event_name == 'workflow_dispatch' && inputs.release_version != ''
+        env:
+          VER: ${{ inputs.release_version }}
+        run: |
+          awk -v v="## ${VER}" 'index($0, v)==1 {f=1; next} /^## / && f {exit} f' CHANGELOG.md > out/notes.md
+          test -s out/notes.md || { echo "No '## ${VER}' section in CHANGELOG.md"; exit 1; }
+          cat out/notes.md
+
+      - name: Publish release (manual)
+        if: github.event_name == 'workflow_dispatch' && inputs.release_version != ''
+        uses: softprops/action-gh-release@v2
+        with:
+          tag_name: ${{ inputs.release_version }}
+          target_commitish: ${{ github.sha }}
+          name: ${{ inputs.release_version }}
           body_path: out/notes.md
           files: |
             out/tdeck-connect-lite-merged.bin
