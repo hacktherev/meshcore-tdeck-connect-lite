@@ -2,8 +2,13 @@ name: Build firmware
 
 on:
   push:
+    branches: ["**"]
+    tags: ["v*"]
   pull_request:
   workflow_dispatch:
+
+permissions:
+  contents: write
 
 jobs:
   build:
@@ -40,3 +45,19 @@ jobs:
         with:
           name: tdeck-connect-lite-firmware
           path: out/*.bin
+
+      - name: Release notes from CHANGELOG
+        if: startsWith(github.ref, 'refs/tags/v')
+        run: |
+          awk -v v="## ${GITHUB_REF_NAME}" '$0 ~ "^"v {f=1; next} /^## / && f {exit} f' CHANGELOG.md > out/notes.md
+          cat out/notes.md
+
+      - name: Publish release
+        if: startsWith(github.ref, 'refs/tags/v')
+        uses: softprops/action-gh-release@v2
+        with:
+          name: ${{ github.ref_name }}
+          body_path: out/notes.md
+          files: |
+            out/tdeck-connect-lite-merged.bin
+            out/tdeck-connect-lite-app.bin
