@@ -4,6 +4,8 @@ on:
   push:
     branches: ["**"]
     tags: ["v*"]
+  release:
+    types: [published]
   pull_request:
   workflow_dispatch:
 
@@ -46,14 +48,23 @@ jobs:
           name: tdeck-connect-lite-firmware
           path: out/*.bin
 
+      - name: Attach firmware to published release
+        if: github.event_name == 'release'
+        uses: softprops/action-gh-release@v2
+        with:
+          tag_name: ${{ github.event.release.tag_name }}
+          files: |
+            out/tdeck-connect-lite-merged.bin
+            out/tdeck-connect-lite-app.bin
+
       - name: Release notes from CHANGELOG
-        if: startsWith(github.ref, 'refs/tags/v')
+        if: github.event_name == 'push' && startsWith(github.ref, 'refs/tags/v')
         run: |
           awk -v v="## ${GITHUB_REF_NAME}" '$0 ~ "^"v {f=1; next} /^## / && f {exit} f' CHANGELOG.md > out/notes.md
           cat out/notes.md
 
       - name: Publish release
-        if: startsWith(github.ref, 'refs/tags/v')
+        if: github.event_name == 'push' && startsWith(github.ref, 'refs/tags/v')
         uses: softprops/action-gh-release@v2
         with:
           name: ${{ github.ref_name }}
