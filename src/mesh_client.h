@@ -30,6 +30,10 @@ struct ChatMsg {
   int8_t hops;  // -1 = direct route / unknown
   uint32_t ack;
   uint32_t ackDeadline;
+  uint32_t sentMs;       // when the node accepted it
+  uint32_t deliveredMs;  // round trip for DMs (0 = unknown)
+  uint8_t chIdx;         // channel messages: which channel
+  std::vector<uint32_t> repeats;  // channel messages: distinct paths we heard it repeated on
   std::string from;
   std::string text;
 };
@@ -43,6 +47,7 @@ struct Conversation {
 struct ChannelInfo {
   bool used = false;
   char name[33] = {0};
+  uint8_t secret[16] = {0};
 };
 
 enum class PingPhase : uint8_t { Idle, LoggingIn, WaitingStatus, Done, Failed };

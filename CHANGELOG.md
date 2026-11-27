@@ -1,5 +1,23 @@
 # Changelog
 
+## v0.2.0 — touch, search, replies, emoji
+
+**Flash `tdeck-connect-lite-merged.bin` at address 0x0.**
+
+### New
+- **Touch screen**: real tabs across the top (star, Contacts, Channels, Rooms, Repeaters, gear). Tap rows and buttons, hold for options, drag to scroll
+- **Slower trackball** by default, with Slow / Normal / Fast setting on the gear tab
+- **Search**: just start typing on any list tab (Contacts, Repeaters, Rooms, Favorites, Channels)
+- **Reply in channels and rooms**: tap someone's message (or hold > Reply to...) to tag them with @[Name]. Mentions show highlighted
+- **Heard repeats**: your channel messages show "heard N repeats" as repeaters pass them on
+- **Delivered**: DMs and room posts show "received" with the round-trip time
+- **Hop count** on every received message
+- **Emoji**: 56 common emoji shown in messages, plus a picker (smiley button next to the message box)
+- Red dots on tabs that have unread messages
+
+### Notes
+- If taps land in the wrong place, the touch direction needs flipping (one-line fix, just report which way it's off)
+
 ## v0.1.0 — first release
 
 **Flash `tdeck-connect-lite-merged.bin` at address 0x0** (erase flash first).

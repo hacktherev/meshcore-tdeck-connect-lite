@@ -23,11 +23,14 @@ Favorites are stored on the node itself, so they match what the phone app shows.
 
 | | |
 |---|---|
+| Tap | Tabs, rows, buttons. Tap a name in a channel to reply to them |
+| Hold (finger or click) | Options |
+| Drag | Scroll |
 | Roll up / down | Move |
 | Roll left / right | Switch tab (in a chat: go back) |
 | Click | Open / send |
 | **Hold** click | Options: favorite, remove, reset route, password |
-| Keyboard | Type. **Enter** sends. **Backspace** on an empty message goes back |
+| Keyboard | Type. On a list, typing searches. **Enter** sends. **Backspace** on an empty message goes back |
 
 ## Node setup
 

@@ -1,5 +1,7 @@
 #include "mesh_client.h"
 #include <map>
+#include "mbedtls/aes.h"
+#include <algorithm>
 #include "ble_link.h"
 
 // ------------------------------------------------------------------
@@ -122,6 +124,20 @@ static ChatMsg* findMsg(const std::string& conv, uint32_t id) {
   return nullptr;
 }
 
+static ChatMsg newMsg() {
+  ChatMsg m = newMsg();
+  m.ts = 0;
+  m.out = false;
+  m.status = MS_NONE;
+  m.hops = -1;
+  m.ack = 0;
+  m.ackDeadline = 0;
+  m.sentMs = 0;
+  m.deliveredMs = 0;
+  m.chIdx = 0;
+  return m;
+}
+
 static void addMsg(const std::string& key, ChatMsg m) {
   Conversation& c = convs[key];
   c.msgs.push_back(std::move(m));
@@ -208,8 +224,7 @@ static void handleContactMsg(const uint8_t* f, size_t len, bool v3) {
     author = f + t;  // room posts: first 4 bytes of the original author's key
     t += 4;
   }
-  ChatMsg m;
-  m.id = nextMsgId++;
+  ChatMsg m = newMsg();
   m.ts = ts;
   m.out = false;
   m.status = MS_NONE;
@@ -241,8 +256,7 @@ static void handleChannelMsg(const uint8_t* f, size_t len, bool v3) {
   uint8_t pathLen = f[o + 1];
   uint32_t ts = get32(f + o + 3);
   std::string body((const char*)f + o + 7, len - (o + 7));
-  ChatMsg m;
-  m.id = nextMsgId++;
+  ChatMsg m = newMsg();
   m.ts = ts;
   m.out = false;
   m.status = MS_NONE;
@@ -271,7 +285,10 @@ static void handleResponse(const std::vector<uint8_t>& fr) {
   switch (code) {
     case RESP_CODE_OK:
       if (cur.kind == CK_SEND_CH) {
-        if (ChatMsg* m = findMsg(cur.conv, cur.msgId)) m->status = MS_SENT;
+        if (ChatMsg* m = findMsg(cur.conv, cur.msgId)) {
+          m->status = MS_SENT;
+          m->sentMs = millis();
+        }
       } else if (cur.kind == CK_ADD) {
         scheduleContactsRefresh(0);
       } else if (cur.kind == CK_REMOVE) {
@@ -339,6 +356,7 @@ static void handleResponse(const std::vector<uint8_t>& fr) {
       if (cur.kind == CK_SEND_DM && len >= 10) {
         if (ChatMsg* m = findMsg(cur.conv, cur.msgId)) {
           m->status = MS_SENT;
+          m->sentMs = millis();
           m->ack = get32(f + 2);
           uint32_t est = get32(f + 6);
           m->ackDeadline = millis() + (est ? est * 2 : 20000) + 5000;
@@ -403,8 +421,10 @@ static void handleResponse(const std::vector<uint8_t>& fr) {
         memcpy(ch.name, f + 2, 32);
         ch.name[32] = 0;
         bool zeroSecret = true;
-        for (size_t i = 34; i < 50 && i < len; i++)
+        for (size_t i = 34; i < 50 && i < len; i++) {
           if (f[i]) zeroSecret = false;
+          ch.secret[i - 34] = f[i];
+        }
         ch.used = ch.name[0] != 0 && !zeroSecret;
         if (f[1] + 1 >= maxChannels) loadedChannels = true;
       }
@@ -419,6 +439,58 @@ static void handleResponse(const std::vector<uint8_t>& fr) {
 
   if (finished) inFlight = false;
   dirty = true;
+}
+
+// ------------------------------------------------------------------
+// "Heard repeats": the node forwards every raw packet it hears. When a repeater
+// re-broadcasts one of our channel messages we see it here. We decrypt the first
+// block with the channel key and match the timestamp we sent.
+// ------------------------------------------------------------------
+static void handleRawRx(const uint8_t* raw, size_t len) {
+  if (len < 2) return;
+  uint8_t header = raw[0];
+  uint8_t route = header & 0x03;
+  uint8_t ptype = (header >> 2) & 0x0F;
+  if (ptype != 0x05) return;  // GRP_TXT only
+  size_t i = 1;
+  if (route == 0x00 || route == 0x03) i += 4;  // transport codes
+  if (i >= len) return;
+  uint8_t pathLen = raw[i++];
+  size_t pathBytes = (size_t)(pathLen & 63) * ((pathLen >> 6) + 1);
+  if (pathBytes > 64 || i + pathBytes >= len) return;
+  const uint8_t* path = raw + i;
+  i += pathBytes;
+  // payload: channel hash(1), MAC(2), ciphertext
+  if (len < i + 3 + 16) return;
+  const uint8_t* cipher = raw + i + 3;
+
+  uint32_t now = millis();
+  for (auto& kv : convs) {
+    if (kv.first.empty() || kv.first[0] != '#') continue;
+    for (auto& m : kv.second.msgs) {
+      if (!m.out || m.status != MS_SENT || now - m.sentMs > 120000) continue;
+      const ChannelInfo& ch = channels[m.chIdx];
+      uint8_t plain[16];
+      mbedtls_aes_context aes;
+      mbedtls_aes_init(&aes);
+      mbedtls_aes_setkey_dec(&aes, ch.secret, 128);
+      mbedtls_aes_crypt_ecb(&aes, MBEDTLS_AES_DECRYPT, cipher, plain);
+      mbedtls_aes_free(&aes);
+      if (get32(plain) != m.ts || plain[4] != 0) continue;
+      // bytes 5.. start with "<our name>: "
+      std::string pre = std::string(selfInfo.name) + ": ";
+      size_t cmp = std::min(pre.size(), (size_t)11);
+      if (memcmp(plain + 5, pre.data(), cmp) != 0) continue;
+      // distinct paths = distinct repeats
+      uint32_t key = 2166136261u ^ pathLen;
+      for (size_t k = 0; k < pathBytes; k++) key = (key ^ path[k]) * 16777619u;
+      if (std::find(m.repeats.begin(), m.repeats.end(), key) == m.repeats.end()) {
+        m.repeats.push_back(key);
+        dirty = true;
+      }
+      return;
+    }
+  }
 }
 
 // ------------------------------------------------------------------
@@ -459,6 +531,7 @@ static void handlePush(const std::vector<uint8_t>& fr) {
           for (auto& m : kv.second.msgs)
             if (m.out && m.ack == ack && m.status != MS_DELIVERED) {
               m.status = MS_DELIVERED;
+              m.deliveredMs = m.sentMs ? millis() - m.sentMs : 0;
               dirty = true;
             }
       }
@@ -516,8 +589,12 @@ static void handlePush(const std::vector<uint8_t>& fr) {
       }
       break;
 
+    case PUSH_CODE_LOG_RX_DATA:
+      handleRawRx(f + 3, len > 3 ? len - 3 : 0);
+      break;
+
     default:
-      break;  // log data etc.
+      break;
   }
 }
 
@@ -651,8 +728,7 @@ uint16_t mesh_node_batt_mv() { return nodeBattMv; }
 void mesh_send_dm(const Contact& c, const std::string& text) {
   std::string t = text.substr(0, MAX_TEXT_LEN);
   std::string key = mesh_conv_key(c.pub);
-  ChatMsg m;
-  m.id = nextMsgId++;
+  ChatMsg m = newMsg();
   m.ts = mesh_now();
   m.out = true;
   m.status = MS_SENDING;
@@ -679,8 +755,7 @@ void mesh_send_dm(const Contact& c, const std::string& text) {
 void mesh_send_channel(uint8_t idx, const std::string& text) {
   std::string t = text.substr(0, MAX_TEXT_LEN);
   std::string key = mesh_channel_key(idx);
-  ChatMsg m;
-  m.id = nextMsgId++;
+  ChatMsg m = newMsg();
   m.ts = mesh_now();
   m.out = true;
   m.status = MS_SENDING;
@@ -689,6 +764,7 @@ void mesh_send_channel(uint8_t idx, const std::string& text) {
   m.ackDeadline = 0;
   m.from = selfInfo.name;
   m.text = t;
+  m.chIdx = idx;
   addMsg(key, m);
 
   PendingCmd cmd;
