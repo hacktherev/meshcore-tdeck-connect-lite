@@ -132,7 +132,8 @@ static ChatMsg* findMsg(const std::string& conv, uint32_t id) {
 }
 
 static ChatMsg newMsg() {
-  ChatMsg m = newMsg();
+  ChatMsg m;
+  m.id = nextMsgId++;
   m.ts = 0;
   m.out = false;
   m.status = MS_NONE;
@@ -707,7 +708,19 @@ void mesh_on_connected(const std::string& nodeKey) {
   enqueue(std::move(start));
   enqueueSimple({CMD_DEVICE_QUERY, 3}, CK_DEVICE_QUERY);  // ask for v3 message frames
   enqueueSimple({CMD_GET_DEVICE_TIME});
-  enqueueSimple({CMD_GET_CONTACTS}, CK_CONTACTS);
+  {
+    // With a saved list, only ask for contacts changed since then (seconds instead of a minute)
+    PendingCmd c;
+    c.kind = CK_CONTACTS;
+    c.data.push_back(CMD_GET_CONTACTS);
+    if (loadedContacts) {
+      for (auto& x : contacts)
+        if (x.lastmod > contactsSince) contactsSince = x.lastmod;
+      put32(c.data, contactsSince);
+      fullLoadDone = true;
+    }
+    enqueue(std::move(c));
+  }
   enqueueSimple({CMD_GET_BATT_AND_STORAGE});
   queueSync();
   lastSyncPoll = lastBattPoll = millis();
@@ -918,7 +931,11 @@ void mesh_add_heard(const Contact& c) {
 
 void mesh_send_advert(bool flood) { enqueueSimple({CMD_SEND_SELF_ADVERT, (uint8_t)(flood ? 1 : 0)}); }
 
-void mesh_refresh_contacts() { scheduleContactsRefresh(0); }
+void mesh_refresh_contacts() {
+  // full reload: drops anything deleted on the node
+  if (queued(CK_CONTACTS)) return;
+  enqueueSimple({CMD_GET_CONTACTS}, CK_CONTACTS);
+}
 
 void mesh_login(const Contact& c, const std::string& password) {
   logins[hexPrefix(c.pub, 6)] = LoginPhase::Pending;

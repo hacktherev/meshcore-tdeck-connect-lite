@@ -440,7 +440,7 @@ static std::vector<Row> buildRows(int t) {
              n ? std::to_string(n) + " new node" + (n == 1 ? "" : "s") + " heard" : "Nothing new heard yet", (int)n);
       action(NA_ADVERT_LOCAL, "Say hello (nearby)", "Advert to nodes in direct range", 0);
       action(NA_ADVERT_FLOOD, "Say hello (whole mesh)", "Advert through all repeaters", 0);
-      action(NA_REFRESH, "Refresh lists", "Reload contacts from the node", 0);
+      action(NA_REFRESH, "Refresh lists", "Full reload of contacts from the node", 0);
       static const char* SPEEDS[3] = {"Slow", "Normal", "Fast"};
       action(NA_SPEED, std::string("Trackball speed: ") + SPEEDS[input_trackball_speed()], "Click to change", 0);
       action(NA_TIMEOUT, std::string("Screen timeout: ") + TIMEOUT_NAMES[timeoutIdx], "Click to change", 0);
@@ -1172,7 +1172,7 @@ static void doNodeAction(int a) {
       break;
     case NA_REFRESH:
       mesh_refresh_contacts();
-      toast("Refreshing...");
+      toast("Reloading all contacts...");
       break;
     case NA_SPEED: {
       uint8_t s = (input_trackball_speed() + 1) % 3;

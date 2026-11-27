@@ -1,5 +1,16 @@
 # Changelog
 
+## v0.2.2 — crash fix
+
+**Flash `tdeck-connect-lite-merged.bin` at address 0x0.**
+
+### Fixed
+- **Crash when sending or receiving a message** (introduced in v0.2.0): the code that creates a new message called itself forever and overflowed memory. Found by running the message code on a PC with memory checking
+- **Reconnects are fast with big contact lists**: with a saved list, the T-Deck only asks the node for contacts that changed, so messages aren't stuck behind a one-minute download. Gear tab > Refresh lists does a full reload when you want one
+
+### Behind the scenes
+- Automatic tests for the message and emoji code now run on every build
+
 ## v0.2.1 — fixes, sleep and lock
 
 **Flash `tdeck-connect-lite-merged.bin` at address 0x0.**
