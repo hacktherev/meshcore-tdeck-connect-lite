@@ -203,6 +203,9 @@ static void pruneHeard() {
   }
 }
 
+static void cacheSave();
+static void mergeContact(const Contact& c);
+
 static void scheduleContactsRefresh(uint32_t delayMs) {
   uint32_t at = millis() + delayMs;
   if (contactsRefreshAt == 0 || at < contactsRefreshAt) contactsRefreshAt = at ? at : 1;
@@ -542,12 +545,12 @@ static void handleRawRx(const uint8_t* raw, size_t len) {
     for (auto& m : kv.second.msgs) {
       if (!m.out || m.status != MS_SENT || now - m.sentMs > 120000) continue;
       const ChannelInfo& ch = channels[m.chIdx];
-      uint8_t key[16], in[16], plain[16];
-      memcpy(key, ch.secret, 16);
+      uint8_t aesKey[16], in[16], plain[16];
+      memcpy(aesKey, ch.secret, 16);
       memcpy(in, cipher, 16);
       mbedtls_aes_context aes;
       mbedtls_aes_init(&aes);
-      bool ok = mbedtls_aes_setkey_dec(&aes, key, 128) == 0 &&
+      bool ok = mbedtls_aes_setkey_dec(&aes, aesKey, 128) == 0 &&
                 mbedtls_aes_crypt_ecb(&aes, MBEDTLS_AES_DECRYPT, in, plain) == 0;
       mbedtls_aes_free(&aes);
       if (!ok) return;

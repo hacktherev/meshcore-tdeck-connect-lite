@@ -1572,7 +1572,6 @@ static const char* resetText(esp_reset_reason_t r) {
     case ESP_RST_WDT: return "FROZE (watchdog)";
     case ESP_RST_BROWNOUT: return "LOW POWER (brownout)";
     case ESP_RST_DEEPSLEEP: return "wake from sleep";
-    case ESP_RST_USB: return "USB";
     default: return "other";
   }
 }
