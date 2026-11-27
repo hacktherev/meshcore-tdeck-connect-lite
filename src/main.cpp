@@ -9,12 +9,16 @@
 #include "settings.h"
 #include "ui.h"
 
+// The UI builds strings and small vectors on the loop task; give it room.
+SET_LOOP_TASK_STACK_SIZE(16 * 1024);
+
 void setup() {
   Serial.begin(115200);
   board_init();
   display_init();
   input_init();
   settings_init();
+  mesh_init();
   ble_init();
   ui_init();
 }

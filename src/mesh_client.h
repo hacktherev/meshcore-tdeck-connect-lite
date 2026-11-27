@@ -80,11 +80,14 @@ struct DeviceInfo {
 };
 
 // ---- lifecycle ----
-void mesh_on_connected();
+void mesh_init();  // call once at boot (mounts flash storage)
+void mesh_on_connected(const std::string& nodeKey);
 void mesh_on_disconnected();
 void mesh_loop();
 bool mesh_dirty();  // true once per change, for the UI to redraw
-bool mesh_loaded();  // initial contacts + channels fetched
+bool mesh_loaded();  // contacts available (from cache or node)
+// true while the full contact list is downloading
+bool mesh_contacts_progress(uint32_t& got, uint32_t& total);
 
 // ---- data ----
 const std::vector<Contact>& mesh_contacts();

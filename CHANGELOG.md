@@ -1,5 +1,20 @@
 # Changelog
 
+## v0.2.1 — fixes, sleep and lock
+
+**Flash `tdeck-connect-lite-merged.bin` at address 0x0.**
+
+### Fixed
+- **Contacts loading for minutes**: big lists timed out halfway and restarted in a loop. Now they load in one go, with a "Loading contacts 120 / 300" counter
+- **Contacts appear instantly** after the first time: the list is saved on the T-Deck for each node and refreshed quietly in the background. Later refreshes only fetch what changed
+- **Swipe direction** flipped
+- Hardening for the disconnect when sending or receiving channel messages (more memory for the UI, bigger Bluetooth receive buffer, safer decryption buffers)
+
+### New
+- **Screen timeout** (default 5 min; 1 / 5 / 15 min / Never on the gear tab). Screen turns off; any key or touch wakes it
+- **Lock**: hold the trackball 3 seconds to lock or unlock (a ring fills while you hold). Lock screen shows the number of new messages. A quick hold (under 3 s) still opens options
+- **Diagnostics**: if the T-Deck restarts on its own or the link drops, it now says why (shown as a message and on the gear tab under "About this T-Deck")
+
 ## v0.2.0 — touch, search, replies, emoji
 
 **Flash `tdeck-connect-lite-merged.bin` at address 0x0.**

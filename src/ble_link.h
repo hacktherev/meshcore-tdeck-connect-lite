@@ -34,3 +34,8 @@ bool ble_take_dropped();
 
 bool ble_send(const uint8_t* data, size_t len);
 bool ble_recv(std::vector<uint8_t>& out);
+
+// Diagnostics for dropped links
+int ble_last_disconnect_reason();
+uint32_t ble_drop_count();
+const char* ble_reason_text(int reason);

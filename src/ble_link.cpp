@@ -21,6 +21,8 @@ static volatile bool dropped = false;
 static volatile bool userDisconnect = false;
 static volatile bool connectBusy = false;
 static volatile uint32_t connectPin = 123456;
+static volatile int lastDiscReason = 0;
+static volatile uint32_t dropCount = 0;
 
 static NimBLEClient* client = nullptr;
 static NimBLERemoteCharacteristic* rxChr = nullptr;
@@ -56,8 +58,12 @@ static ScanCB scanCB;
 class ClientCB : public NimBLEClientCallbacks {
   void onDisconnect(NimBLEClient* c, int reason) override {
     if (state == LinkState::Ready) {
+      lastDiscReason = reason;
       state = LinkState::Idle;
-      if (!userDisconnect) dropped = true;
+      if (!userDisconnect) {
+        dropped = true;
+        dropCount++;
+      }
     }
     rxChr = nullptr;
   }
@@ -144,7 +150,7 @@ static void connectTask(void*) {
 
 // ---------- public API ----------
 void ble_init() {
-  rxQueue = xQueueCreate(32, sizeof(RxFrame));
+  rxQueue = xQueueCreate(64, sizeof(RxFrame));
   NimBLEDevice::init("TDeck-Connect");
   NimBLEDevice::setMTU(247);
   NimBLEDevice::setSecurityAuth(true, true, true);  // bond, MITM, secure connections
@@ -211,4 +217,20 @@ bool ble_recv(std::vector<uint8_t>& out) {
   if (xQueueReceive(rxQueue, &f, 0) != pdTRUE) return false;
   out.assign(f.buf, f.buf + f.len);
   return true;
+}
+
+int ble_last_disconnect_reason() { return lastDiscReason; }
+uint32_t ble_drop_count() { return dropCount; }
+
+const char* ble_reason_text(int reason) {
+  switch (reason & 0xFF) {  // NimBLE reports 0x200 + HCI reason code
+    case 0x08: return "signal lost (timeout)";
+    case 0x13: return "node closed the link";
+    case 0x16: return "T-Deck closed the link";
+    case 0x22: return "node stopped answering";
+    case 0x3B: return "bad connection settings";
+    case 0x3D: return "encryption failed";
+    case 0x3E: return "could not connect";
+    default: return "unknown";
+  }
 }

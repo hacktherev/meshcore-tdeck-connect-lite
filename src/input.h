@@ -5,7 +5,8 @@ enum class Key : uint8_t {
   None, Up, Down, Left, Right, Click, LongClick, Char, Enter, Backspace,
   Tap,       // touch: x,y
   LongTap,   // touch held: x,y
-  Drag       // touch drag: dy = pixels moved since last Drag (+ = finger moved down)
+  Drag,      // touch drag: dy = pixels moved since last Drag (+ = finger moved down)
+  LockHold   // trackball held down for 3 seconds
 };
 
 struct InputEvent {
@@ -22,3 +23,5 @@ void input_init();
 bool input_poll(InputEvent& ev);
 uint32_t input_last_activity();
 bool input_has_touch();
+// true while the trackball is being held (for the lock progress ring)
+bool input_click_held_ms(uint32_t& ms);

@@ -57,3 +57,5 @@ void settings_set_password(const uint8_t* pubKey, const std::string& pw) {
 
 uint8_t settings_trackball_speed() { return prefs.getUChar("tbSpeed", 0); }
 void settings_set_trackball_speed(uint8_t s) { prefs.putUChar("tbSpeed", s); }
+uint8_t settings_screen_timeout() { return prefs.getUChar("scrTo", 1); }
+void settings_set_screen_timeout(uint8_t i) { prefs.putUChar("scrTo", i); }

@@ -12,6 +12,7 @@
 #include "mesh_client.h"
 #include "richtext.h"
 #include "settings.h"
+#include <esp_system.h>
 
 // ------------------------------------------------------------------
 // Look
@@ -68,6 +69,7 @@ static int top[T_COUNT] = {0};
 static std::string search[T_COUNT];
 static bool needRedraw = true;
 static int dragAccum = 0;
+static const uint32_t LONG_HOLD_HINT_MS = 1200;
 
 // picker / connection
 static int pickerSel = 0, pickerTop = 0;
@@ -78,6 +80,14 @@ static uint32_t nextReconnectMs = 0;
 static bool wantFavTab = false;
 static bool cancelConnect = false;
 static LinkState lastLink = LinkState::Idle;
+
+// sleep / lock
+static bool asleep = false;
+static bool locked = false;
+static const uint32_t TIMEOUTS_MS[4] = {60000, 300000, 900000, 0};
+static const char* TIMEOUT_NAMES[4] = {"1 min", "5 min", "15 min", "Never"};
+static uint8_t timeoutIdx = 1;
+static std::string restartReason;
 
 // chat
 struct ChatTarget {
@@ -309,7 +319,7 @@ static void drawToast() {
 // Rows for the main tabs
 // ------------------------------------------------------------------
 enum RowKind { RK_CONTACT, RK_CHANNEL, RK_ACTION, RK_INFO };
-enum NodeAction { NA_ADD, NA_ADVERT_LOCAL, NA_ADVERT_FLOOD, NA_REFRESH, NA_SPEED, NA_SWITCH };
+enum NodeAction { NA_ADD, NA_ADVERT_LOCAL, NA_ADVERT_FLOOD, NA_REFRESH, NA_SPEED, NA_TIMEOUT, NA_LOCK, NA_SWITCH };
 
 struct Row {
   RowKind kind;
@@ -433,7 +443,19 @@ static std::vector<Row> buildRows(int t) {
       action(NA_REFRESH, "Refresh lists", "Reload contacts from the node", 0);
       static const char* SPEEDS[3] = {"Slow", "Normal", "Fast"};
       action(NA_SPEED, std::string("Trackball speed: ") + SPEEDS[input_trackball_speed()], "Click to change", 0);
+      action(NA_TIMEOUT, std::string("Screen timeout: ") + TIMEOUT_NAMES[timeoutIdx], "Click to change", 0);
+      action(NA_LOCK, "Lock screen", "Or hold the trackball 3 seconds", 0);
       action(NA_SWITCH, "Switch node", "Disconnect and pick another node", 0);
+      {
+        Row d;
+        d.kind = RK_INFO;
+        d.title = "About this T-Deck";
+        char db[96];
+        snprintf(db, sizeof(db), "Last restart: %s  -  link drops: %lu", restartReason.c_str(),
+                 (unsigned long)ble_drop_count());
+        d.sub = db;
+        rows.push_back(d);
+      }
       break;
     }
   }
@@ -487,8 +509,11 @@ static void drawRows(const std::vector<Row>& rows, int y0, int& s, int& tp, cons
                      std::function<void(int, bool)> onRow) {
   int visible = (H - y0 - FOOTER_H) / ROW_H;
   if (rows.empty()) {
-    if (!mesh_loaded() && screen == Screen::Main) textCenter("Loading...", W / 2, y0 + 60, C_DIM, F_MAIN);
-    else drawEmptyText(empty, y0 + 40);
+    uint32_t got, total;
+    if (screen == Screen::Main && (!mesh_loaded() || mesh_contacts_progress(got, total))) {
+      textCenter("Loading contacts...", W / 2, y0 + 60, C_DIM, F_MAIN);
+    } else
+    drawEmptyText(empty, y0 + 40);
     return;
   }
   if (s >= (int)rows.size()) s = rows.size() - 1;
@@ -647,7 +672,13 @@ static void drawMain() {
     if (lp) rowOptions(t, i);
     else openRow(t, i);
   });
-  if (tab == T_NODE) drawFooter("Tap or click to do it");
+  uint32_t got, total;
+  if (mesh_contacts_progress(got, total) && tab != T_CHANNELS && tab != T_NODE) {
+    char pb[48];
+    if (total) snprintf(pb, sizeof(pb), "Loading contacts %lu / %lu...", (unsigned long)got, (unsigned long)total);
+    else snprintf(pb, sizeof(pb), "Loading contacts...");
+    drawFooter(pb);
+  } else if (tab == T_NODE) drawFooter("Tap or click to do it");
   else if (rows.empty()) drawFooter(tabSearchable(tab) ? "Type to search" : "");
   else drawFooter("Type to search  -  Hold for options");
 }
@@ -940,8 +971,50 @@ static void drawModal() {
   }
 }
 
+static int totalUnread() { return tabUnread(T_CONTACTS) + tabUnread(T_CHANNELS) + tabUnread(T_ROOMS); }
+
+static void drawHoldRing(int cx, int cy, int r, uint32_t ms) {
+  float f = std::min(1.0f, ms / 3000.0f);
+  canvas.drawCircle(cx, cy, r, C_FAINT);
+  if (f > 0.01f) canvas.fillArc(cx, cy, r, r - 5, 270.0f, 270.0f + 360.0f * f, C_ACCENT);
+}
+
+static void drawLock() {
+  canvas.fillScreen(C_BG);
+  int cx = W / 2;
+  // padlock
+  canvas.fillRoundRect(cx - 22, 58, 44, 36, 6, C_DIM);
+  canvas.fillArc(cx, 58, 17, 12, 180, 360, C_DIM);
+  canvas.fillRect(cx - 17, 56, 5, 4, C_DIM);
+  canvas.fillRect(cx + 12, 56, 5, 4, C_DIM);
+  canvas.fillCircle(cx, 74, 5, C_BG);
+  canvas.fillRect(cx - 2, 76, 5, 9, C_BG);
+  textCenter("Locked", cx, 104, C_TEXT, F_BIG);
+  int u = totalUnread();
+  std::string msg = u ? std::to_string(u) + (u == 1 ? " new message" : " new messages") : "No new messages";
+  textCenter(msg, cx, 132, u ? C_ACCENT : C_DIM, F_MAIN);
+  uint32_t ms;
+  if (input_click_held_ms(ms) && ms > 150) {
+    drawHoldRing(cx, 190, 22, ms);
+    textCenter("Keep holding...", cx, 220, C_DIM, F_SMALL);
+  } else {
+    textCenter("Hold the trackball 3 seconds to unlock", cx, 196, C_DIM, F_SMALL);
+  }
+  LinkState s = ble_state();
+  uint16_t col = s == LinkState::Ready ? C_OK : C_BAD;
+  canvas.fillCircle(10, 10, 4, col);
+  char b[8];
+  snprintf(b, sizeof(b), "%d%%", board_batt_percent());
+  text(b, W - 6, 2, C_DIM, F_SMALL, textdatum_t::top_right);
+}
+
 static void render() {
   hits.clear();
+  if (locked) {
+    drawLock();
+    display_push();
+    return;
+  }
   canvas.fillScreen(C_BG);
   switch (screen) {
     case Screen::Picker: drawPicker(); break;
@@ -953,6 +1026,12 @@ static void render() {
   }
   drawModal();
   drawToast();
+  uint32_t ms;
+  if (input_click_held_ms(ms) && ms > LONG_HOLD_HINT_MS) {
+    canvas.fillRoundRect(W / 2 - 70, 80, 140, 84, 10, C_HEADER);
+    drawHoldRing(W / 2, 112, 20, ms);
+    textCenter(ms < 3000 ? "Keep holding to lock" : "Locking", W / 2, 140, C_DIM, F_SMALL);
+  }
   display_push();
 }
 
@@ -1101,6 +1180,14 @@ static void doNodeAction(int a) {
       settings_set_trackball_speed(s);
       break;
     }
+    case NA_TIMEOUT:
+      timeoutIdx = (timeoutIdx + 1) % 4;
+      settings_set_screen_timeout(timeoutIdx);
+      break;
+    case NA_LOCK:
+      locked = true;
+      closeModal();
+      break;
     case NA_SWITCH:
       openMenu("Switch node?", {"Cancel", "Disconnect"}, [](int i) {
         if (i == 1) {
@@ -1238,8 +1325,8 @@ static void handleModalKey(const InputEvent& ev) {
 }
 
 static void dragList(int dy, int& s, int count) {
-  // finger up = later rows
-  dragAccum += dy;
+  // finger down = later rows (like pulling the list toward you)
+  dragAccum -= dy;
   while (dragAccum <= -ROW_H / 2) {
     dragAccum += ROW_H / 2;
     if (s < count - 1) s++;
@@ -1333,8 +1420,8 @@ static void handleChat(const InputEvent& ev) {
       if (chatScroll > 0) chatScroll--;
       break;
     case Key::Drag:
-      // finger down = older messages
-      dragAccum += ev.dy;
+      // finger up = older messages
+      dragAccum -= ev.dy;
       while (dragAccum >= 30) {
         dragAccum -= 30;
         chatScroll++;
@@ -1377,7 +1464,36 @@ static void handleHeard(const InputEvent& ev) {
   needRedraw = true;
 }
 
+static void wake() {
+  if (!asleep) return;
+  asleep = false;
+  tft.setBrightness(200);
+  needRedraw = true;
+}
+
+static void sleepScreen() {
+  if (asleep) return;
+  asleep = true;
+  tft.setBrightness(0);
+}
+
 void ui_handle(const InputEvent& ev) {
+  // any input wakes the screen; that first input is not acted on
+  if (asleep) {
+    wake();
+    if (ev.key != Key::LockHold) return;
+  }
+  if (ev.key == Key::LockHold) {
+    locked = !locked;
+    if (locked) closeModal();
+    else toast("Unlocked");
+    needRedraw = true;
+    return;
+  }
+  if (locked) {
+    needRedraw = true;
+    return;
+  }
   if (ev.key != Key::Drag) dragAccum = 0;
   if (handleTouch(ev)) return;
   if (modal.type != Modal::None) {
@@ -1410,7 +1526,7 @@ static void onLinkChange(LinkState s) {
   switch (s) {
     case LinkState::Ready:
       settings_set_last_node(connAddr, connType, connName);
-      mesh_on_connected();
+      mesh_on_connected(connAddr);
       autoReconnect = true;
       if (screen == Screen::Connecting || screen == Screen::Picker) {
         screen = Screen::Main;
@@ -1446,8 +1562,29 @@ static void onLinkChange(LinkState s) {
   needRedraw = true;
 }
 
+static const char* resetText(esp_reset_reason_t r) {
+  switch (r) {
+    case ESP_RST_POWERON: return "power on";
+    case ESP_RST_SW: return "normal";
+    case ESP_RST_PANIC: return "CRASH";
+    case ESP_RST_INT_WDT:
+    case ESP_RST_TASK_WDT:
+    case ESP_RST_WDT: return "FROZE (watchdog)";
+    case ESP_RST_BROWNOUT: return "LOW POWER (brownout)";
+    case ESP_RST_DEEPSLEEP: return "wake from sleep";
+    case ESP_RST_USB: return "USB";
+    default: return "other";
+  }
+}
+
 void ui_init() {
   input_set_trackball_speed(settings_trackball_speed());
+  timeoutIdx = settings_screen_timeout() % 4;
+  esp_reset_reason_t rr = esp_reset_reason();
+  restartReason = resetText(rr);
+  if (rr == ESP_RST_PANIC || rr == ESP_RST_INT_WDT || rr == ESP_RST_TASK_WDT || rr == ESP_RST_WDT ||
+      rr == ESP_RST_BROWNOUT)
+    toast(std::string("T-Deck restarted: ") + restartReason);
   std::string addr, name;
   uint8_t type;
   if (settings_last_node(addr, type, name)) {
@@ -1470,7 +1607,7 @@ void ui_tick() {
   }
   if (ble_take_dropped()) {
     mesh_on_disconnected();
-    toast("Lost node - reconnecting");
+    toast(std::string("Lost node: ") + ble_reason_text(ble_last_disconnect_reason()) + " - reconnecting");
     nextReconnectMs = now + 2000;
   }
   if (autoReconnect && (s == LinkState::Idle || s == LinkState::Failed) && nextReconnectMs &&
@@ -1491,6 +1628,15 @@ void ui_tick() {
   }
 
   if (mesh_dirty()) needRedraw = true;
+
+  uint32_t idle = now - input_last_activity();
+  uint32_t limit = locked ? 15000 : TIMEOUTS_MS[timeoutIdx];
+  if (!asleep && limit && idle > limit) sleepScreen();
+  if (asleep) return;  // nothing to draw
+
+  uint32_t held;
+  if (input_click_held_ms(held) && held > 150 && now - lastFrame > 60) needRedraw = true;
+
   if (now - lastSlow > 500) {
     lastSlow = now;
     bool blinking = screen == Screen::Chat || screen == Screen::Picker || screen == Screen::Repeater ||

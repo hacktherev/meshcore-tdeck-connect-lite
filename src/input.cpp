@@ -66,25 +66,36 @@ static void scanTrackball() {
 // ------------------------------------------------------------------
 static bool clickDown = false;
 static uint32_t clickStart = 0;
-static bool longFired = false;
+static bool lockFired = false;
 static const uint32_t LONG_PRESS_MS = 600;
+static const uint32_t LOCK_HOLD_MS = 3000;
 
+// Short press = Click, 0.6-3 s = LongClick (on release), 3 s = LockHold (while held)
 static void scanClick() {
   bool down = digitalRead(pins::TB_CLICK) == LOW;
   uint32_t now = millis();
   if (down && !clickDown) {
     clickDown = true;
     clickStart = now;
-    longFired = false;
+    lockFired = false;
   } else if (down && clickDown) {
-    if (!longFired && now - clickStart >= LONG_PRESS_MS) {
-      longFired = true;
-      pushKey(Key::LongClick);
+    if (!lockFired && now - clickStart >= LOCK_HOLD_MS) {
+      lockFired = true;
+      pushKey(Key::LockHold);
     }
   } else if (!down && clickDown) {
     clickDown = false;
-    if (!longFired && now - clickStart > 30) pushKey(Key::Click);
+    uint32_t held = now - clickStart;
+    if (lockFired) return;
+    if (held >= LONG_PRESS_MS) pushKey(Key::LongClick);
+    else if (held > 30) pushKey(Key::Click);
   }
+}
+
+bool input_click_held_ms(uint32_t& ms) {
+  if (!clickDown || lockFired) return false;
+  ms = millis() - clickStart;
+  return true;
 }
 
 // ------------------------------------------------------------------

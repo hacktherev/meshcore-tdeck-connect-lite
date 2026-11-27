@@ -2,6 +2,7 @@
 #include <map>
 #include "mbedtls/aes.h"
 #include <algorithm>
+#include <LittleFS.h>
 #include "ble_link.h"
 
 // ------------------------------------------------------------------
@@ -30,6 +31,12 @@ static uint32_t contactsRefreshAt = 0;
 static uint32_t lastSyncPoll = 0;
 static uint32_t lastBattPoll = 0;
 static bool syncActive = false;
+static uint32_t contactsSince = 0;      // newest lastmod seen; used for quick refreshes
+static bool contactsIncremental = false;  // current fetch is a "since" fetch
+static uint32_t contactsTotal = 0, contactsGot = 0;
+static bool contactsFetching = false;
+static std::string cacheKey;
+static bool fullLoadDone = false;  // which node the contact cache belongs to
 
 // ------------------------------------------------------------------
 // Command queue: the node handles one command at a time
@@ -319,27 +326,42 @@ static void handleResponse(const std::vector<uint8_t>& fr) {
       } else if (cur.kind == CK_SYNC) {
         syncActive = false;
       } else if (cur.kind == CK_CONTACTS) {
+        contactsFetching = false;
         scheduleContactsRefresh(1500);  // iterator busy, try again
       }
       break;
 
     case RESP_CODE_CONTACTS_START:
       contactsBuild.clear();
+      contactsTotal = len >= 5 ? get32(f + 1) : 0;
+      contactsGot = 0;
+      contactsFetching = true;
       finished = false;
       break;
 
     case RESP_CODE_CONTACT: {
       Contact c;
-      if (parseContact(f, len, c)) contactsBuild.push_back(c);
+      if (parseContact(f, len, c)) {
+        if (contactsIncremental) mergeContact(c);
+        else contactsBuild.push_back(c);
+        if (c.lastmod > contactsSince) contactsSince = c.lastmod;
+      }
+      contactsGot++;
       finished = false;
-      break;
+      // redraw now and then to show progress, not on every contact
+      if (contactsGot % 25 == 0) dirty = true;
+      return;
     }
 
     case RESP_CODE_END_OF_CONTACTS:
-      contacts.swap(contactsBuild);
+      if (!contactsIncremental) contacts.swap(contactsBuild);
       contactsBuild.clear();
+      if (len >= 5 && get32(f + 1) > contactsSince) contactsSince = get32(f + 1);
+      contactsFetching = false;
       loadedContacts = true;
+      fullLoadDone = true;
       pruneHeard();
+      cacheSave();
       break;
 
     case RESP_CODE_SELF_INFO:
@@ -442,6 +464,56 @@ static void handleResponse(const std::vector<uint8_t>& fr) {
 }
 
 // ------------------------------------------------------------------
+// Contact cache on flash, one file per node, so the list shows instantly
+// ------------------------------------------------------------------
+static const uint32_t CACHE_MAGIC = 0x4D434331;  // "MCC1"
+static bool fsReady = false;
+
+static std::string cachePath() {
+  uint32_t h = 2166136261u;
+  for (char c : cacheKey) h = (h ^ (uint8_t)c) * 16777619u;
+  char b[24];
+  snprintf(b, sizeof(b), "/c%08lx.bin", (unsigned long)h);
+  return b;
+}
+
+static void cacheLoad() {
+  if (!fsReady || cacheKey.empty()) return;
+  File f = LittleFS.open(cachePath().c_str(), "r");
+  if (!f) return;
+  uint32_t hdr[3];
+  if (f.read((uint8_t*)hdr, sizeof(hdr)) == sizeof(hdr) && hdr[0] == CACHE_MAGIC && hdr[2] == sizeof(Contact) &&
+      hdr[1] < 2000) {
+    std::vector<Contact> v(hdr[1]);
+    size_t want = hdr[1] * sizeof(Contact);
+    if (want == 0 || f.read((uint8_t*)v.data(), want) == want) {
+      contacts.swap(v);
+      loadedContacts = true;
+    }
+  }
+  f.close();
+}
+
+static void cacheSave() {
+  if (!fsReady || cacheKey.empty()) return;
+  File f = LittleFS.open(cachePath().c_str(), "w");
+  if (!f) return;
+  uint32_t hdr[3] = {CACHE_MAGIC, (uint32_t)contacts.size(), (uint32_t)sizeof(Contact)};
+  f.write((const uint8_t*)hdr, sizeof(hdr));
+  if (!contacts.empty()) f.write((const uint8_t*)contacts.data(), contacts.size() * sizeof(Contact));
+  f.close();
+}
+
+static void mergeContact(const Contact& c) {
+  for (auto& x : contacts)
+    if (memcmp(x.pub, c.pub, 32) == 0) {
+      x = c;
+      return;
+    }
+  contacts.push_back(c);
+}
+
+// ------------------------------------------------------------------
 // "Heard repeats": the node forwards every raw packet it hears. When a repeater
 // re-broadcasts one of our channel messages we see it here. We decrypt the first
 // block with the channel key and match the timestamp we sent.
@@ -470,12 +542,15 @@ static void handleRawRx(const uint8_t* raw, size_t len) {
     for (auto& m : kv.second.msgs) {
       if (!m.out || m.status != MS_SENT || now - m.sentMs > 120000) continue;
       const ChannelInfo& ch = channels[m.chIdx];
-      uint8_t plain[16];
+      uint8_t key[16], in[16], plain[16];
+      memcpy(key, ch.secret, 16);
+      memcpy(in, cipher, 16);
       mbedtls_aes_context aes;
       mbedtls_aes_init(&aes);
-      mbedtls_aes_setkey_dec(&aes, ch.secret, 128);
-      mbedtls_aes_crypt_ecb(&aes, MBEDTLS_AES_DECRYPT, cipher, plain);
+      bool ok = mbedtls_aes_setkey_dec(&aes, key, 128) == 0 &&
+                mbedtls_aes_crypt_ecb(&aes, MBEDTLS_AES_DECRYPT, in, plain) == 0;
       mbedtls_aes_free(&aes);
+      if (!ok) return;
       if (get32(plain) != m.ts || plain[4] != 0) continue;
       // bytes 5.. start with "<our name>: "
       std::string pre = std::string(selfInfo.name) + ": ";
@@ -601,13 +676,21 @@ static void handlePush(const std::vector<uint8_t>& fr) {
 // ------------------------------------------------------------------
 // Lifecycle
 // ------------------------------------------------------------------
-void mesh_on_connected() {
+void mesh_init() { fsReady = LittleFS.begin(true); }
+
+void mesh_on_connected(const std::string& nodeKey) {
   queue.clear();
   inFlight = false;
   syncActive = false;
   loadedContacts = false;
   loadedChannels = false;
   contacts.clear();
+  contactsSince = 0;
+  contactsIncremental = false;
+  contactsFetching = false;
+  fullLoadDone = false;
+  cacheKey = nodeKey;
+  cacheLoad();  // show the last known list straight away; the node's list replaces it
   heard.clear();
   logins.clear();
   for (auto& ch : channels) ch = ChannelInfo();
@@ -638,10 +721,13 @@ void mesh_on_disconnected() {
 void mesh_loop() {
   std::vector<uint8_t> fr;
   int n = 0;
-  while (n++ < 8 && ble_recv(fr)) {
+  while (n++ < 48 && ble_recv(fr)) {
     if (fr.empty()) continue;
     if (fr[0] >= 0x80) handlePush(fr);
-    else if (inFlight) handleResponse(fr);
+    else if (inFlight) {
+      curSentMs = millis();  // timeout counts from the last reply, so long lists don't time out
+      handleResponse(fr);
+    }
     // a response with nothing in flight is stale; ignore
   }
 
@@ -654,7 +740,8 @@ void mesh_loop() {
     } else if (cur.kind == CK_SYNC) {
       syncActive = false;
     } else if (cur.kind == CK_CONTACTS) {
-      scheduleContactsRefresh(2000);
+      contactsFetching = false;
+      scheduleContactsRefresh(5000);
     }
     inFlight = false;
     dirty = true;
@@ -662,7 +749,11 @@ void mesh_loop() {
 
   if (contactsRefreshAt && (int32_t)(now - contactsRefreshAt) >= 0 && !queued(CK_CONTACTS)) {
     contactsRefreshAt = 0;
-    enqueueSimple({CMD_GET_CONTACTS}, CK_CONTACTS);
+    PendingCmd c;
+    c.kind = CK_CONTACTS;
+    c.data.push_back(CMD_GET_CONTACTS);
+    if (fullLoadDone) put32(c.data, contactsSince);
+    enqueue(std::move(c));
   }
 
   if (now - lastSyncPoll > 30000) {  // fallback poll in case a push was missed
@@ -693,6 +784,7 @@ void mesh_loop() {
   if (!inFlight && !queue.empty()) {
     cur = std::move(queue.front());
     queue.pop_front();
+    if (cur.kind == CK_CONTACTS) contactsIncremental = cur.data.size() >= 5;
     if (ble_send(cur.data.data(), cur.data.size())) {
       inFlight = true;
       curSentMs = now;
@@ -710,6 +802,12 @@ bool mesh_dirty() {
 }
 
 bool mesh_loaded() { return loadedContacts; }
+
+bool mesh_contacts_progress(uint32_t& got, uint32_t& total) {
+  got = contactsGot;
+  total = contactsTotal;
+  return contactsFetching && !contactsIncremental;
+}
 
 // ------------------------------------------------------------------
 // Getters
