@@ -64,7 +64,8 @@ static bool invisibleCp(uint32_t cp) {
 struct Piece {
   enum Kind { Text, Emoji, Mention, Box } kind;
   std::string text;
-  int emoji = -1;
+  int emoji;
+  Piece(Kind k, const std::string& t, int e) : kind(k), text(t), emoji(e) {}
 };
 
 static std::vector<Piece> split(const std::string& s) {
@@ -72,7 +73,7 @@ static std::vector<Piece> split(const std::string& s) {
   std::string run;
   auto flush = [&]() {
     if (!run.empty()) {
-      out.push_back({Piece::Text, run, -1});
+      out.push_back(Piece(Piece::Text, run, -1));
       run.clear();
     }
   };
@@ -83,7 +84,7 @@ static std::vector<Piece> split(const std::string& s) {
       size_t close = s.find(']', i + 2);
       if (close != std::string::npos && close - i < 40) {
         flush();
-        out.push_back({Piece::Mention, "@" + s.substr(i + 2, close - i - 2), -1});
+        out.push_back(Piece(Piece::Mention, "@" + s.substr(i + 2, close - i - 2), -1));
         i = close + 1;
         continue;
       }
@@ -96,12 +97,8 @@ static std::vector<Piece> split(const std::string& s) {
     } else {
       int e = emojiIndex(cp);
       flush();
-      if (e >= 0) out.push_back({Piece::Emoji, "", e});
-      else if (cp >= 0xA0 && cp < 0x100) {  // Latin-1: show the closest plain letter
-        out.push_back({Piece::Text, std::string(1, '?'), -1});
-      } else {
-        out.push_back({Piece::Box, "", -1});
-      }
+      if (e >= 0) out.push_back(Piece(Piece::Emoji, "", e));
+      else out.push_back(Piece(Piece::Box, "", -1));  // no glyph for this character
     }
   }
   flush();
